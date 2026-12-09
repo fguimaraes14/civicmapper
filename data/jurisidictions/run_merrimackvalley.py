@@ -83,6 +83,73 @@ rb.RAW_DIR = RAW_DIR
 rb.MASSGIS_TOWNS = TOWNS
 log = rb.log
 
+# MassGIS's statewide layer is heavy: from GitHub's runners the returnCountOnly probe can come
+# back as HTTP 200 + {"error": ...} (server timeout / throttling), and run_boston.fetch_geojson
+# then crashed formatting count=None (first Actions run, 2026-12-09). Retry the count, log the
+# error body, and fall through to an uncounted pull (paging stops on a short page) if it never
+# answers. Smaller pages and more retries than run_boston's for the same reason.
+import time as _time  # noqa: E402
+import requests as _requests  # noqa: E402
+
+_orig_get = _requests.get
+
+
+def _count_with_retry(url, params=None, **kw):
+    last = None
+    for attempt in range(6):
+        try:
+            j = _orig_get(url, params=params, **kw).json()
+            if "count" in j:
+                return j["count"]
+            last = str(j)[:200]
+        except Exception as e:  # noqa: BLE001
+            last = f"{type(e).__name__}: {str(e)[:160]}"
+        log(f"    count retry {attempt + 1}: {last}")
+        _time.sleep(10 * (attempt + 1))
+    log("    count never answered; pulling without a total")
+    return None
+
+
+def _fetch(query_url, where, out_fields, page=1000, order_by="OBJECTID"):
+    total = _count_with_retry(query_url, params={"where": where, "returnCountOnly": "true", "f": "json"},
+                              headers=rb.HEADERS, timeout=180)
+    log(f"  pulling {total if total is not None else 'unknown'} features where {where!r}")
+    pages, off = [], 0
+    while True:
+        gdf = None
+        for attempt in range(8):
+            try:
+                r = _orig_get(query_url, params={
+                    "where": where, "outFields": out_fields, "returnGeometry": "true",
+                    "resultOffset": off, "resultRecordCount": page, "outSR": 4326,
+                    "orderByFields": order_by, "f": "geojson"}, headers=rb.HEADERS, timeout=300)
+                r.raise_for_status()
+                if r.content[:1] != b"{" or b'"error"' in r.content[:200]:
+                    raise RuntimeError(f"non-GeoJSON body: {r.content[:160]!r}")
+                gdf = gpd.read_file(rb.io.BytesIO(r.content))
+                break
+            except Exception as e:  # noqa: BLE001
+                log(f"    retry {attempt + 1} @off {off}: {type(e).__name__}: {str(e)[:160]}")
+                _time.sleep(8 * (attempt + 1))
+        if gdf is None:
+            raise RuntimeError(f"page failed at offset {off}: {query_url}")
+        if not len(gdf):
+            break
+        pages.append(gdf)
+        off += len(gdf)
+        if total is not None and off >= total:
+            break
+        if total is None and len(gdf) < page:
+            break
+    out = gpd.GeoDataFrame(pd.concat(pages, ignore_index=True), crs="EPSG:4326")
+    if total is not None and len(out) != total:
+        raise RuntimeError(f"pulled {len(out):,} of {total:,}: truncated pull")
+    log(f"  got {len(out):,}")
+    return out
+
+
+rb.fetch_geojson = _fetch
+
 
 def lot_sqft(size: pd.Series, units: pd.Series) -> pd.Series:
     u = units.fillna("").str.strip().str.upper()
