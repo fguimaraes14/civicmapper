@@ -124,9 +124,13 @@ def _fetch(query_url, where, out_fields, page=1000, order_by="OBJECTID"):
                     "resultOffset": off, "resultRecordCount": page, "outSR": 4326,
                     "orderByFields": order_by, "f": "geojson"}, headers=rb.HEADERS, timeout=300)
                 r.raise_for_status()
-                if r.content[:1] != b"{" or b'"error"' in r.content[:200]:
+                # Parse the JSON ourselves: GDAL >= 3.10 (pyogrio 0.13 wheels) rejects ArcGIS's
+                # GeoJSON from memory with "URL rejected: No host part in the URL" (its legacy
+                # `crs` member), which failed every page of run #3.
+                j = r.json()
+                if "features" not in j:
                     raise RuntimeError(f"non-GeoJSON body: {r.content[:160]!r}")
-                gdf = gpd.read_file(rb.io.BytesIO(r.content))
+                gdf = gpd.GeoDataFrame.from_features(j["features"], crs="EPSG:4326")
                 break
             except Exception as e:  # noqa: BLE001
                 log(f"    retry {attempt + 1} @off {off}: {type(e).__name__}: {str(e)[:160]}")
