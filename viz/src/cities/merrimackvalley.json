@@ -1,0 +1,38 @@
+{
+  "notes": [
+    "Merrimack Valley, MASSACHUSETTS: ONE city stitched from 23 towns in Essex + northern Middlesex counties (Amesbury, Andover, Billerica, Boxford, Chelmsford, Dracut, Dunstable, Georgetown, Groveland, Haverhill, Lawrence, Lowell, Merrimac, Methuen, Newbury, Newburyport, North Andover, Rowley, Salisbury, Tewksbury, Tyngsborough, Westford, West Newbury). Greater Boston pattern: `jurisdiction` drives the region toggle. See run_merrimackvalley.py.",
+    "SOURCE: MassGIS standardized Level 3 Property Tax Parcels (services1.arcgis.com/hGdibHYSPO59RG1h/.../Massachusetts_Property_Tax_Parcels/FeatureServer/0). FY varies by town (FY2025-FY2027 as of Dec 2026); ships per parcel as fiscal_year. Massachusetts assesses at 100% of full and fair cash value.",
+    "Condo land: MA assessors put a condo unit's whole value in building ($0 land). As in Greater Boston, the lot's land is estimated from the 15 nearest assessor-valued non-condo parcels in the same town (capped at 70% of value), flagged condo_land_imputed = 1, assessor figure kept in assessor_land_value.",
+    "LOT_UNITS differs by town (Lawrence, Newburyport report square feet); converted per record. Exempt DOR class 9xx and utility classes dropped.",
+    "Parking: not built yet (hasParkingData false)."
+  ],
+  "displayName": "Merrimack Valley",
+  "state": "ma",
+  "filename": "merrimackvalley-ma-parcels.parquet",
+  "pmtilesFilename": "merrimackvalley-ma-parcels.pmtiles",
+  "pmtilesVersion": "2026-12-09a",
+  "hideRemnants": true,
+  "devCategoryField": "property_land_use_refined",
+  "origCategoryField": "property_land_use_category",
+  "jurisdictionGroups": [
+    {
+      "field": "jurisdiction",
+      "label": "Town",
+      "defaultMode": "all",
+      "overlayUrl": "merrimackvalley-jurisdiction-overlay.geojson"
+    }
+  ],
+  "aliases": [
+    "merrimackvalley-ma",
+    "merrimack-valley",
+    "lowell",
+    "lawrence",
+    "haverhill",
+    "methuen",
+    "andover"
+  ],
+  "coords": [
+    -71.2,
+    42.7
+  ]
+}

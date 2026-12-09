@@ -1,0 +1,133 @@
+name: Build Merrimack Valley map (fork, GitHub Pages)
+
+# Fork-only pipeline: pulls 23 Merrimack Valley towns from MassGIS, builds the parcel parquet,
+# bakes PMTiles + H3 hexes, builds the frontend with this repo's Pages URL as its data host, and
+# deploys everything to GitHub Pages. No Azure, no secrets.
+#
+# One-time setup on the fork: Settings > Pages > Source = "GitHub Actions".
+# Run: Actions > "Build Merrimack Valley map" > Run workflow.
+# Result: https://<owner>.github.io/<repo>/app.html?city=merrimackvalley
+
+on:
+  workflow_dispatch:
+    inputs:
+      towns:
+        description: "MassGIS TOWN_IDs, comma-separated (blank = all 23 Merrimack Valley towns)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    # Upstream CLE runs its own Azure pipelines; this one is for forks.
+    if: github.repository_owner != 'Center-for-Land-Economics'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      PYTHONUTF8: "1"
+      PAGES_BASE: /${{ github.event.repository.name }}/
+      DATA_URL: https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/data
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: data/requirements.txt
+
+      - name: Python deps
+        run: pip install geopandas pandas numpy shapely pyproj scipy pyarrow requests h3 duckdb azure-storage-blob azure-identity
+
+      # tippecanoe >= 2.55 (Ubuntu apt ships 2.49, which swaps attribute values: add-city skill §10).
+      - name: Cache tippecanoe
+        id: tc-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/tippecanoe-bin
+          key: tippecanoe-2.79.0-${{ runner.os }}
+      - name: Build tippecanoe 2.79.0
+        if: steps.tc-cache.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq build-essential libsqlite3-dev zlib1g-dev
+          git clone -q --depth 1 --branch 2.79.0 https://github.com/felt/tippecanoe.git /tmp/tc
+          make -C /tmp/tc -j"$(nproc)"
+          mkdir -p ~/tippecanoe-bin && cp /tmp/tc/tippecanoe /tmp/tc/tile-join ~/tippecanoe-bin/
+      - name: pmtiles CLI
+        run: |
+          curl -sSL -o /tmp/pm.tgz https://github.com/protomaps/go-pmtiles/releases/download/v1.28.0/go-pmtiles_1.28.0_Linux_x86_64.tar.gz
+          tar xzf /tmp/pm.tgz -C ~/tippecanoe-bin pmtiles
+          echo "$HOME/tippecanoe-bin" >> "$GITHUB_PATH"
+
+      - name: Cache MassGIS pulls
+        uses: actions/cache@v4
+        with:
+          path: data/jurisidictions/data/merrimackvalley/raw
+          key: massgis-mv-${{ hashFiles('data/jurisidictions/run_merrimackvalley.py') }}-${{ github.run_id }}
+          restore-keys: massgis-mv-
+
+      - name: ETL (MassGIS -> parcel parquet)
+        run: |
+          ARGS=""
+          if [ -n "${{ inputs.towns }}" ]; then ARGS="--towns ${{ inputs.towns }}"; fi
+          python data/jurisidictions/run_merrimackvalley.py $ARGS 2>&1 | tee etl.log
+
+      - name: Bake PMTiles + H3 hexes
+        run: python data/scripts/parquet_to_pmtiles.py --city merrimackvalley --drop-remnants 2>&1 | tee bake.log
+
+      - name: Verify tiles against the parquet (skill §10)
+        continue-on-error: true
+        run: python data/scripts/verify_pmtiles_attributes.py --city merrimackvalley --drop-remnants 2>&1 | tee verify.log
+
+      - name: Build frontend
+        working-directory: viz
+        env:
+          VITE_BASE: ${{ env.PAGES_BASE }}
+          VITE_PARQUET_BASE_URL: ${{ env.DATA_URL }}
+          VITE_PMTILES_BASE_URL: ${{ env.DATA_URL }}
+          # Deployed builds fetch `${API_BASE}/data/<file>`; pointing API_BASE at the Pages root
+          # makes that the static dist/data/ folder below (no API server needed).
+          VITE_API_BASE: https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}
+          VITE_PARKING_ENABLED: "false"
+          VITE_ENV_LABEL: "Fork"
+        run: |
+          npm ci
+          npm run build
+          mkdir -p dist/data
+          D=../data/jurisidictions/data/merrimackvalley
+          cp $D/merrimackvalley-ma-parcels.parquet $D/merrimackvalley-ma-parcels.pmtiles \
+             $D/merrimackvalley-ma-parcels-metadata.json dist/data/
+          touch dist/.nojekyll
+
+      - name: Keep build reports
+        uses: actions/upload-artifact@v4
+        with:
+          name: merrimackvalley-reports
+          path: |
+            etl.log
+            bake.log
+            verify.log
+            data/jurisidictions/data/merrimackvalley/*.csv
+            data/jurisidictions/data/merrimackvalley/merrimackvalley-ma-parcels.parquet
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: viz/dist
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}app.html?city=merrimackvalley
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
