@@ -177,6 +177,8 @@ CITY_PARQUETS: dict[str, CityParquet] = {
     # Greater Boston, MA: Boston + Cambridge + Somerville + Brookline stitched into one city
     # (run_boston.py; `jurisdiction` column drives the region toggle).
     "boston": CityParquet(city="boston", state="ma", legacy_filename="boston-ma-parcels.parquet"),
+    # 23 MassGIS towns, Essex + northern Middlesex (run_merrimackvalley.py).
+    "merrimackvalley": CityParquet(city="merrimackvalley", state="ma", legacy_filename="merrimackvalley-ma-parcels.parquet"),
     # St. Louis, MO: the independent City of St. Louis (FIPS 29510, own assessor) + St. Louis
     # County (29189) stitched into one city (run_stlouis.py; `jurisdiction` + `municipality`
     # columns drive the region toggles). Missouri side only.

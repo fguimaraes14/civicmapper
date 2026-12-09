@@ -5,7 +5,8 @@ export default defineConfig(() => {
   return {
     // Serve from domain root in production deployments (Azure SWA)
     // If you later host under a subpath, set base accordingly
-    base: '/',
+    // VITE_BASE lets a fork host under a subpath (GitHub Pages: '/<repo>/').
+    base: process.env.VITE_BASE || '/',
     // Point env loading at a sandbox-safe folder to avoid .env permission issues
     envDir: resolve(__dirname, 'env'),
     build: {
