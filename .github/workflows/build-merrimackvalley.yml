@@ -9,6 +9,14 @@ name: Build Merrimack Valley map (fork, GitHub Pages)
 # Result: https://<owner>.github.io/<repo>/app.html?city=merrimackvalley
 
 on:
+  # Rebuild automatically when the map's code changes on develop (no button needed).
+  push:
+    branches: [develop]
+    paths:
+      - "data/jurisidictions/run_merrimackvalley.py"
+      - "data/jurisidictions/export_merrimackvalley_shine.py"
+      - "viz/**"
+      - ".github/workflows/build-merrimackvalley.yml"
   workflow_dispatch:
     inputs:
       towns:
@@ -17,7 +25,7 @@ on:
         default: ""
 
 permissions:
-  contents: read
+  contents: write   # the SHINE export is pushed to the shine-exports branch
   pages: write
   id-token: write
 
@@ -82,7 +90,7 @@ jobs:
       - name: ETL (MassGIS -> parcel parquet)
         run: |
           ARGS=""
-          if [ -n "${{ inputs.towns }}" ]; then ARGS="--towns ${{ inputs.towns }}"; fi
+          if [ -n "${{ inputs.towns || '' }}" ]; then ARGS="--towns ${{ inputs.towns }}"; fi
           python data/jurisidictions/run_merrimackvalley.py $ARGS 2>&1 | tee etl.log
 
       - name: Bake PMTiles + H3 hexes
@@ -91,6 +99,22 @@ jobs:
       - name: Verify tiles against the parquet (skill §10)
         continue-on-error: true
         run: python data/scripts/verify_pmtiles_attributes.py --city merrimackvalley --drop-remnants 2>&1 | tee verify.log
+
+      - name: SHINE export (lead lists, site screens, market stats)
+        run: |
+          python data/jurisidictions/export_merrimackvalley_shine.py --out /tmp/shine-exports
+          cp data/jurisidictions/data/merrimackvalley/*.csv /tmp/shine-exports/ 2>/dev/null || true
+          git config user.name "github-actions[bot]"
+          git config user.email "41898299+github-actions[bot]@users.noreply.github.com"
+          git fetch -q origin shine-exports --depth=1 || true
+          git worktree add -q /tmp/wt 2>/dev/null || true
+          cd /tmp/wt
+          git checkout -q --orphan shine-exports-new
+          git rm -rq . 2>/dev/null || true
+          cp -r /tmp/shine-exports/* .
+          git add -A
+          git commit -qm "SHINE export from run ${{ github.run_number }} ($(date -u +%F))"
+          git push -qf origin shine-exports-new:shine-exports
 
       - name: Build frontend
         working-directory: viz
@@ -111,6 +135,10 @@ jobs:
           cp $D/merrimackvalley-ma-parcels.parquet $D/merrimackvalley-ma-parcels.pmtiles \
              $D/merrimackvalley-ma-parcels-metadata.json dist/data/
           touch dist/.nojekyll
+          # The site root goes straight to the map (the upstream landing page lists other cities
+          # whose data this fork doesn't host).
+          printf '<!doctype html><meta charset="utf-8"><title>SHINE Land Map</title><meta http-equiv="refresh" content="0; url=app.html?city=merrimackvalley"><link rel="canonical" href="app.html?city=merrimackvalley">' > dist/index.html
+          cp dist/index.html dist/cities.html
 
       - name: Keep build reports
         uses: actions/upload-artifact@v4
