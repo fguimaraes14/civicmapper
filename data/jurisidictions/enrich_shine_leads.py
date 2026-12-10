@@ -162,6 +162,9 @@ def owner_type(name: str) -> str:
         return "Religious / cemetery"
     if re.search(r"\bASSOC(IATION)?\b|\bCONDO(MINIUM)?\b|\bHOA\b|HOMEOWNERS", n):
         return "Association"
+    if re.search(r"\b(TRUST|TRST|TR|TRS)\b|NOMINEE", n) and not re.search(
+            r"\b(LLC|L L C|INC|CORP|CORPORATION|LTD|LP|LLP)\b", n):
+        return "Trust"  # MA realty / nominee trusts
     if re.search(r"\b(LLC|L L C|INC|CORP|CORPORATION|CO|COMPANY|LTD|LP|LLP|REALTY|PROPERTIES|"
                  r"DEVELOPMENT|DEVELOPERS|BUILDERS|HOMES|CONSTRUCTION|HOLDINGS|PARTNERS|ENTERPRISES|"
                  r"INVESTMENTS?|GROUP|VENTURES)\b", n):
@@ -183,6 +186,7 @@ def attach_owners(L: pd.DataFrame, rec: pd.DataFrame) -> pd.DataFrame:
     log(f"owner match: {m['OWNER1'].notna().sum():,} of {len(m):,}")
     owner = m["OWNER1"].fillna("").str.strip()
     co = m["OWN_CO"].fillna("").str.strip()
+    co = co.where(~co.str.upper().isin(["US", "USA", "UNITED STATES"]), "")  # a country, not a co-owner
     m["Owner"] = np.where(co != "", owner + " / " + co, owner)
     m["Owner type"] = m["OWNER1"].fillna("").map(owner_type)
     m["Owner mailing address"] = (m["OWN_ADDR"].fillna("").str.strip() + ", " + m["OWN_CITY"].fillna("").str.strip()
