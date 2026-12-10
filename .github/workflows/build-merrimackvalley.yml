@@ -32,7 +32,8 @@ permissions:
 
 concurrency:
   group: pages
-  cancel-in-progress: false
+  # A newer push supersedes a running build (a stuck MassGIS query shouldn't block the next fix).
+  cancel-in-progress: true
 
 jobs:
   build:

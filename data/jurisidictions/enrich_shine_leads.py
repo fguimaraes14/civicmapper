@@ -82,37 +82,51 @@ def leads() -> gpd.GeoDataFrame:
 # ---------------------------------------------------------------- owners / sales / zoning
 def l3_get(params: dict) -> dict:
     last = None
-    for attempt in range(8):
+    for attempt in range(5):
         try:
-            j = requests.get(L3, params=params, headers=HEADERS, timeout=180).json()
+            j = requests.get(L3, params=params, headers=HEADERS, timeout=120).json()
             if "error" not in j:
                 return j
             last = str(j["error"])[:160]
         except Exception as e:  # noqa: BLE001
             last = f"{type(e).__name__}: {str(e)[:120]}"
         log(f"    L3 retry {attempt + 1}: {last}")
-        time.sleep(8 * (attempt + 1))
+        time.sleep(10 * (attempt + 1))
     raise RuntimeError(f"MassGIS L3 never answered: {last}")
+
+
+# Exact use codes seen on lead lots (3- and 4-character forms). An IN list on exact values;
+# the first Actions run's USE_CODE LIKE '13%' queries timed out server-side from Dracut on.
+LEAD_USE_CODES = ["130", "1300", "130V", "131", "1310", "390", "3900", "390V", "391", "3910",
+                  "440", "4400", "440V", "441", "4410"]
 
 
 def owner_records() -> pd.DataFrame:
     fields = ("TOWN_ID,MAP_PAR_ID,PROP_ID,USE_CODE,SITE_ADDR,LAND_VAL,OWNER1,OWN_CO,OWN_ADDR,"
               "OWN_CITY,OWN_STATE,OWN_ZIP,LS_DATE,LS_PRICE,LS_BOOK,LS_PAGE,ZONING")
-    rows = []
+    codes = ",".join(f"'{c}'" for c in LEAD_USE_CODES)
+    rows, missing = [], []
     for town, tid in TOWN_IDS.items():
-        where = (f"TOWN_ID={tid} AND (USE_CODE LIKE '13%' OR USE_CODE LIKE '39%' "
-                 f"OR USE_CODE LIKE '44%')")
-        off, n0 = 0, len(rows)
-        while True:
-            j = l3_get({"where": where, "outFields": fields, "returnGeometry": "false",
-                        "resultOffset": off, "resultRecordCount": 2000,
-                        "orderByFields": "OBJECTID", "f": "json"})
-            feats = j.get("features", [])
-            rows += [f["attributes"] | {"town": town} for f in feats]
-            off += len(feats)
-            if not feats or not j.get("exceededTransferLimit"):
-                break
-        log(f"  {town}: {len(rows) - n0:,} vacant-land records")
+        where = f"TOWN_ID={tid} AND USE_CODE IN ({codes})"
+        off, got = 0, []
+        try:
+            while True:
+                j = l3_get({"where": where, "outFields": fields, "returnGeometry": "false",
+                            "resultOffset": off, "resultRecordCount": 1000,
+                            "orderByFields": "OBJECTID", "f": "json"})
+                feats = j.get("features", [])
+                got += [f["attributes"] | {"town": town} for f in feats]
+                off += len(feats)
+                if not feats or not j.get("exceededTransferLimit"):
+                    break
+        except RuntimeError as e:
+            missing.append(town)
+            log(f"  {town}: owner lookup FAILED ({e}); its owner columns stay blank")
+            continue
+        rows += got
+        log(f"  {town}: {len(got):,} lead-code records")
+    if missing:
+        log(f"owner data missing for: {', '.join(missing)}")
     return pd.DataFrame(rows)
 
 
