@@ -84,10 +84,15 @@ def l3_get(params: dict) -> dict:
     last = None
     for attempt in range(5):
         try:
-            j = requests.get(L3, params=params, headers=HEADERS, timeout=120).json()
-            if "error" not in j:
-                return j
-            last = str(j["error"])[:160]
+            r = requests.get(L3, params=params, headers=HEADERS, timeout=120)
+            try:
+                j = r.json()
+            except ValueError:
+                last = f"HTTP {r.status_code}, not JSON: {r.text[:120]!r}"
+            else:
+                if "error" not in j:
+                    return j
+                last = str(j["error"])[:160]
         except Exception as e:  # noqa: BLE001
             last = f"{type(e).__name__}: {str(e)[:120]}"
         log(f"    L3 retry {attempt + 1}: {last}")
@@ -102,29 +107,40 @@ LEAD_USE_CODES = ["130", "1300", "130V", "131", "1310", "390", "3900", "390V", "
 
 
 def owner_records() -> pd.DataFrame:
-    fields = ("TOWN_ID,MAP_PAR_ID,PROP_ID,USE_CODE,SITE_ADDR,LAND_VAL,OWNER1,OWN_CO,OWN_ADDR,"
-              "OWN_CITY,OWN_STATE,OWN_ZIP,LS_DATE,LS_PRICE,LS_BOOK,LS_PAGE,ZONING")
-    codes = ",".join(f"'{c}'" for c in LEAD_USE_CODES)
-    rows, missing = [], []
-    for town, tid in TOWN_IDS.items():
-        where = f"TOWN_ID={tid} AND USE_CODE IN ({codes})"
+    """Attributes only, by TOWN_ID alone (the same filter the map ETL pulls reliably), paged by
+    OBJECTID; lead codes are kept locally. Server-side USE_CODE filters (LIKE, then IN) timed out
+    from GitHub's runners in runs #8 and #10."""
+    fields = ("TOWN_ID,MAP_PAR_ID,USE_CODE,LAND_VAL,OWNER1,OWN_CO,OWN_ADDR,OWN_CITY,OWN_STATE,"
+              "OWN_ZIP,LS_DATE,LS_PRICE,LS_BOOK,LS_PAGE,ZONING")
+    keep = set(LEAD_USE_CODES)
+
+    def one_town(town: str, tid: int):
         off, got = 0, []
-        try:
-            while True:
-                j = l3_get({"where": where, "outFields": fields, "returnGeometry": "false",
-                            "resultOffset": off, "resultRecordCount": 1000,
-                            "orderByFields": "OBJECTID", "f": "json"})
-                feats = j.get("features", [])
-                got += [f["attributes"] | {"town": town} for f in feats]
-                off += len(feats)
-                if not feats or not j.get("exceededTransferLimit"):
-                    break
-        except RuntimeError as e:
-            missing.append(town)
-            log(f"  {town}: owner lookup FAILED ({e}); its owner columns stay blank")
-            continue
-        rows += got
-        log(f"  {town}: {len(got):,} lead-code records")
+        while True:
+            j = l3_get({"where": f"TOWN_ID={tid}", "outFields": fields, "returnGeometry": "false",
+                        "resultOffset": off, "resultRecordCount": 2000,
+                        "orderByFields": "OBJECTID", "f": "json"})
+            feats = j.get("features", [])
+            got += [f["attributes"] | {"town": town} for f in feats
+                    if str(f["attributes"].get("USE_CODE") or "").strip() in keep]
+            off += len(feats)
+            if not feats or not j.get("exceededTransferLimit"):
+                return got, off
+
+    rows, missing = [], []
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+    with ThreadPoolExecutor(max_workers=4) as ex:
+        futs = {ex.submit(one_town, t, i): t for t, i in TOWN_IDS.items()}
+        for f in as_completed(futs):
+            town = futs[f]
+            try:
+                got, scanned = f.result()
+            except RuntimeError as e:
+                missing.append(town)
+                log(f"  {town}: owner lookup FAILED ({e}); its owner columns stay blank")
+                continue
+            rows += got
+            log(f"  {town}: {scanned:,} records scanned, {len(got):,} with lead codes")
     if missing:
         log(f"owner data missing for: {', '.join(missing)}")
     return pd.DataFrame(rows)
