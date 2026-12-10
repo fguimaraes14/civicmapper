@@ -18,7 +18,7 @@ Writes shine-exports/mv-lead-details.csv keyed by town + parcel_id + address.
 Sources (downloaded once per run, cached by the workflow):
   https://s3.us-east-1.amazonaws.com/download.massgis.digital.mass.gov/shapefiles/state/wetlandsdep.zip
   https://s3.us-east-1.amazonaws.com/download.massgis.digital.mass.gov/shapefiles/state/nfhl.zip
-  MassGIS L3 parcels FeatureServer (owner/sale/zoning attributes, queried per town)
+  MassGIS L3 per-town file geodatabases, assessor table M###Assess (owner/sale/zoning)
 
 Usage: python data/jurisidictions/enrich_shine_leads.py --out shine-exports
 """
@@ -44,8 +44,6 @@ SRC = ROOT / "data/jurisidictions/data/merrimackvalley/merrimackvalley-ma-parcel
 CACHE = ROOT / "data/jurisidictions/data/merrimackvalley/overlays"
 MA_EPSG = 26986
 BUFFER_M = 100 * 0.3048
-L3 = ("https://services1.arcgis.com/hGdibHYSPO59RG1h/arcgis/rest/services/"
-      "Massachusetts_Property_Tax_Parcels/FeatureServer/0/query")
 DOWNLOADS = {
     "wetlands": "https://s3.us-east-1.amazonaws.com/download.massgis.digital.mass.gov/shapefiles/state/wetlandsdep.zip",
     "flood": "https://s3.us-east-1.amazonaws.com/download.massgis.digital.mass.gov/shapefiles/state/nfhl.zip",
@@ -80,70 +78,69 @@ def leads() -> gpd.GeoDataFrame:
 
 
 # ---------------------------------------------------------------- owners / sales / zoning
-def l3_get(params: dict) -> dict:
-    last = None
-    for attempt in range(5):
-        try:
-            r = requests.get(L3, params=params, headers=HEADERS, timeout=120)
-            try:
-                j = r.json()
-            except ValueError:
-                last = f"HTTP {r.status_code}, not JSON: {r.text[:120]!r}"
-            else:
-                if "error" not in j:
-                    return j
-                last = str(j["error"])[:160]
-        except Exception as e:  # noqa: BLE001
-            last = f"{type(e).__name__}: {str(e)[:120]}"
-        log(f"    L3 retry {attempt + 1}: {last}")
-        time.sleep(10 * (attempt + 1))
-    raise RuntimeError(f"MassGIS L3 never answered: {last}")
-
-
 # Exact use codes seen on lead lots (3- and 4-character forms). An IN list on exact values;
 # the first Actions run's USE_CODE LIKE '13%' queries timed out server-side from Dracut on.
 LEAD_USE_CODES = ["130", "1300", "130V", "131", "1310", "390", "3900", "390V", "391", "3910",
                   "440", "4400", "440V", "441", "4410"]
 
 
+# MassGIS's download-links table lists http://download.massgis.digital.mass.gov/...; the same
+# bucket answers path-style over https (as the wetlands/flood zips do). Tried in this order.
+GDB_URLS = ["https://s3.us-east-1.amazonaws.com/download.massgis.digital.mass.gov/gdbs/l3parcels/M{tid:03d}_parcels_gdb.zip",
+            "http://download.massgis.digital.mass.gov/gdbs/l3parcels/M{tid:03d}_parcels_gdb.zip"]
+
+
 def owner_records() -> pd.DataFrame:
-    """Attributes only, by TOWN_ID alone (the same filter the map ETL pulls reliably), paged by
-    OBJECTID; lead codes are kept locally. Server-side USE_CODE filters (LIKE, then IN) timed out
-    from GitHub's runners in runs #8 and #10."""
-    fields = ("TOWN_ID,MAP_PAR_ID,USE_CODE,LAND_VAL,OWNER1,OWN_CO,OWN_ADDR,OWN_CITY,OWN_STATE,"
-              "OWN_ZIP,LS_DATE,LS_PRICE,LS_BOOK,LS_PAGE,ZONING")
+    """Owner / sale / zoning from each town's MassGIS L3 file geodatabase (static download, listed
+    in MassGIS's parcel-download links table), assessor table M###Assess. The live FeatureServer
+    answered 504s and 400s under load from GitHub's runners (runs #8, #10, #11)."""
+    import pyogrio
     keep = set(LEAD_USE_CODES)
-
-    def one_town(town: str, tid: int):
-        off, got = 0, []
-        while True:
-            j = l3_get({"where": f"TOWN_ID={tid}", "outFields": fields, "returnGeometry": "false",
-                        "resultOffset": off, "resultRecordCount": 2000,
-                        "orderByFields": "OBJECTID", "f": "json"})
-            feats = j.get("features", [])
-            got += [f["attributes"] | {"town": town} for f in feats
-                    if str(f["attributes"].get("USE_CODE") or "").strip() in keep]
-            off += len(feats)
-            if not feats or not j.get("exceededTransferLimit"):
-                return got, off
-
+    want = ["MAP_PAR_ID", "USE_CODE", "LAND_VAL", "OWNER1", "OWN_CO", "OWN_ADDR", "OWN_CITY",
+            "OWN_STATE", "OWN_ZIP", "LS_DATE", "LS_PRICE", "LS_BOOK", "LS_PAGE", "ZONING"]
+    gdir = CACHE / "l3gdb"
+    gdir.mkdir(parents=True, exist_ok=True)
     rows, missing = [], []
-    from concurrent.futures import ThreadPoolExecutor, as_completed
-    with ThreadPoolExecutor(max_workers=4) as ex:
-        futs = {ex.submit(one_town, t, i): t for t, i in TOWN_IDS.items()}
-        for f in as_completed(futs):
-            town = futs[f]
-            try:
-                got, scanned = f.result()
-            except RuntimeError as e:
-                missing.append(town)
-                log(f"  {town}: owner lookup FAILED ({e}); its owner columns stay blank")
-                continue
-            rows += got
-            log(f"  {town}: {scanned:,} records scanned, {len(got):,} with lead codes")
+    for town, tid in TOWN_IDS.items():
+        try:
+            z = gdir / f"M{tid:03d}_parcels_gdb.zip"
+            if not z.exists():
+                last = None
+                for attempt in range(4):
+                    url = GDB_URLS[attempt % len(GDB_URLS)].format(tid=tid)
+                    try:
+                        with requests.get(url, headers=HEADERS, stream=True, timeout=300) as r:
+                            r.raise_for_status()
+                            with open(z, "wb") as f:
+                                for chunk in r.iter_content(1 << 20):
+                                    f.write(chunk)
+                        break
+                    except Exception as e:  # noqa: BLE001
+                        last = f"{url}: {type(e).__name__}: {str(e)[:120]}"
+                        z.unlink(missing_ok=True)
+                        time.sleep(10 * (attempt + 1))
+                else:
+                    raise RuntimeError(f"download failed: {last}")
+            d = gdir / f"M{tid:03d}"
+            if not d.exists():
+                zipfile.ZipFile(z).extractall(d)
+            gdb = next(p for p in d.rglob("*.gdb") if p.is_dir())
+            layers = [str(n) for n, _ in pyogrio.list_layers(gdb)]
+            lay = next(n for n in layers if n.upper().endswith("ASSESS"))
+            a = pyogrio.read_dataframe(gdb, layer=lay, read_geometry=False)
+            a.columns = [c.upper() for c in a.columns]
+            cols = [c for c in want if c in a.columns]
+            a = a[cols]
+            a = a[a["USE_CODE"].astype(str).str.strip().isin(keep)].copy()
+            a["town"] = town
+            rows.append(a)
+            log(f"  {town}: {lay} -> {len(a):,} lead-code records")
+        except Exception as e:  # noqa: BLE001
+            missing.append(town)
+            log(f"  {town}: owner lookup FAILED ({type(e).__name__}: {str(e)[:160]}); owner columns stay blank")
     if missing:
         log(f"owner data missing for: {', '.join(missing)}")
-    return pd.DataFrame(rows)
+    return pd.concat(rows, ignore_index=True) if rows else pd.DataFrame(columns=want + ["town"])
 
 
 def owner_type(name: str) -> str:
