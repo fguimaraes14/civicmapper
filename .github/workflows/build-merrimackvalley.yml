@@ -104,17 +104,15 @@ jobs:
         run: |
           python data/jurisidictions/export_merrimackvalley_shine.py --out /tmp/shine-exports
           cp data/jurisidictions/data/merrimackvalley/*.csv /tmp/shine-exports/ 2>/dev/null || true
+          # A fresh one-commit repo holding ONLY the export (force-add: the main .gitignore
+          # ignores *.parquet, which kept the lite table out of run #5's export).
+          cd /tmp/shine-exports
+          git init -q -b shine-exports
           git config user.name "github-actions[bot]"
           git config user.email "41898299+github-actions[bot]@users.noreply.github.com"
-          git fetch -q origin shine-exports --depth=1 || true
-          git worktree add -q /tmp/wt 2>/dev/null || true
-          cd /tmp/wt
-          git checkout -q --orphan shine-exports-new
-          git rm -rq . 2>/dev/null || true
-          cp -r /tmp/shine-exports/* .
-          git add -A
+          git add -f -A
           git commit -qm "SHINE export from run ${{ github.run_number }} ($(date -u +%F))"
-          git push -qf origin shine-exports-new:shine-exports
+          git push -qf "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" shine-exports:shine-exports
 
       - name: Build frontend
         working-directory: viz
