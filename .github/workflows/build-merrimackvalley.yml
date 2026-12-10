@@ -15,6 +15,7 @@ on:
     paths:
       - "data/jurisidictions/run_merrimackvalley.py"
       - "data/jurisidictions/export_merrimackvalley_shine.py"
+      - "data/jurisidictions/enrich_shine_leads.py"
       - "viz/**"
       - ".github/workflows/build-merrimackvalley.yml"
   workflow_dispatch:
@@ -87,6 +88,12 @@ jobs:
           key: massgis-mv-${{ hashFiles('data/jurisidictions/run_merrimackvalley.py') }}-${{ github.run_id }}
           restore-keys: massgis-mv-
 
+      - name: Cache wetlands + flood downloads
+        uses: actions/cache@v4
+        with:
+          path: data/jurisidictions/data/merrimackvalley/overlays
+          key: massgis-overlays-wetlandsdep-nfhl-v1
+
       - name: ETL (MassGIS -> parcel parquet)
         run: |
           ARGS=""
@@ -103,6 +110,8 @@ jobs:
       - name: SHINE export (lead lists, site screens, market stats)
         run: |
           python data/jurisidictions/export_merrimackvalley_shine.py --out /tmp/shine-exports
+          # Lead details: owner of record, last sale, zoning code, MassDEP wetlands, FEMA flood.
+          python data/jurisidictions/enrich_shine_leads.py --out /tmp/shine-exports
           cp data/jurisidictions/data/merrimackvalley/*.csv /tmp/shine-exports/ 2>/dev/null || true
           # A fresh one-commit repo holding ONLY the export (force-add: the main .gitignore
           # ignores *.parquet, which kept the lite table out of run #5's export).
