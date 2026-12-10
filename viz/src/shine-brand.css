@@ -45,3 +45,19 @@
 @media (max-width: 768px) {
   .shine-wordmark__sub, .shine-credit { display: none; }
 }
+
+/* app.html's inline <style> comes after this sheet, so these are body-scoped to outrank it. */
+body .land-sidebar-hero,
+body .headline-stat {
+  background: linear-gradient(145deg, var(--shine-void) 0%, #2e2620 100%);
+}
+body .btn-primary,
+body .land-sidebar-hero .btn-primary {
+  background: var(--shine-clay);
+  border-color: var(--shine-clay);
+  color: #fff;
+}
+body .btn-primary:hover:not(:disabled) { background: #b45f36; border-color: #b45f36; }
+body .land-value-blurb .highlight { color: #f0b48f; }
+body .workspace-tab.is-active { background: var(--shine-ink); box-shadow: 0 8px 20px rgba(29, 26, 23, .18); }
+body .cle-funnel-card { border-left: 3px solid var(--shine-clay); }
