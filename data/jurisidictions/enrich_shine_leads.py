@@ -129,9 +129,16 @@ def owner_records() -> pd.DataFrame:
             lay = next(n for n in layers if n.upper().endswith("ASSESS"))
             a = pyogrio.read_dataframe(gdb, layer=lay, read_geometry=False)
             a.columns = [c.upper() for c in a.columns]
+            a = a[a["USE_CODE"].astype(str).str.strip().isin(keep)].copy()
+            if "MAP_PAR_ID" not in a.columns:
+                # The assessor table keys parcels by LOC_ID; MAP_PAR_ID is on the TaxPar polygons.
+                tlay = next(n for n in layers if n.upper().endswith("TAXPAR"))
+                tp = pyogrio.read_dataframe(gdb, layer=tlay, columns=["MAP_PAR_ID", "LOC_ID"],
+                                            read_geometry=False)
+                tp.columns = [c.upper() for c in tp.columns]
+                a = a.merge(tp.drop_duplicates("LOC_ID"), on="LOC_ID", how="left")
             cols = [c for c in want if c in a.columns]
             a = a[cols]
-            a = a[a["USE_CODE"].astype(str).str.strip().isin(keep)].copy()
             a["town"] = town
             rows.append(a)
             log(f"  {town}: {lay} -> {len(a):,} lead-code records")
